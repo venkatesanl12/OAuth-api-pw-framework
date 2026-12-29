@@ -9,6 +9,12 @@ on:
 
 permissions:
   contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
 
 jobs:
   api-tests:
@@ -65,3 +71,85 @@ jobs:
           path: test-results/
           retention-days: 14
           if-no-files-found: ignore
+
+      - name: Setup GitHub Pages
+        if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+        uses: actions/configure-pages@v5
+
+      - name: Prepare GitHub Pages site (Allure & Playwright reports)
+        if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+        run: |
+          mkdir -p pages-site/allure pages-site/playwright
+          touch pages-site/.nojekyll
+
+          if [ -d allure-report ]; then
+            cp -r allure-report/. pages-site/allure/
+          fi
+
+          if [ -d playwright-report ]; then
+            cp -r playwright-report/. pages-site/playwright/
+          fi
+
+          cat <<EOF > pages-site/index.html
+          <!doctype html>
+          <html lang="en">
+            <head>
+              <meta charset="utf-8" />
+              <meta name="viewport" content="width=device-width, initial-scale=1" />
+              <title>OAuth API Test Reports</title>
+              <style>
+                body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; max-width: 640px; margin: 4rem auto; padding: 0 1.5rem; color: #1f2328; }
+                h1 { margin-bottom: 0.5rem; }
+                p.meta { color: #656d76; font-size: 0.9rem; margin-bottom: 2rem; }
+                .cards { display: grid; gap: 1rem; }
+                a.card { display: block; padding: 1.25rem 1.5rem; border: 1px solid #d0d7de; border-radius: 8px; text-decoration: none; color: inherit; transition: border-color 0.15s, background 0.15s; }
+                a.card:hover { border-color: #0969da; background: #f6f8fa; }
+                .card h2 { margin: 0 0 0.25rem; color: #0969da; font-size: 1.15rem; }
+                .card span { color: #656d76; font-size: 0.9rem; }
+              </style>
+            </head>
+            <body>
+              <h1>Playwright API Test Reports</h1>
+              <p class="meta">Commit: <code>${GITHUB_SHA::7}</code> &middot; Run #${GITHUB_RUN_NUMBER}</p>
+              <div class="cards">
+                <a class="card" href="./allure/">
+                  <h2>Allure Report &rarr;</h2>
+                  <span>Interactive test results, timelines, categories, and trends</span>
+                </a>
+                <a class="card" href="./playwright/">
+                  <h2>Playwright HTML Report &rarr;</h2>
+                  <span>Native Playwright test execution details and failure traces</span>
+                </a>
+              </div>
+            </body>
+          </html>
+          EOF
+
+      - name: Upload GitHub Pages artifact
+        if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: pages-site/
+
+  deploy-pages:
+    name: Deploy Reports to GitHub Pages
+    needs: api-tests
+    if: ${{ always() && !cancelled() && github.event_name != 'pull_request' && (needs.api-tests.result == 'success' || needs.api-tests.result == 'failure') }}
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+      - name: Write report links to job summary
+        run: |
+          {
+            echo "### Published Test Reports"
+            echo "- **Landing Page:** ${{ steps.deployment.outputs.page_url }}"
+            echo "- **Allure Report:** ${{ steps.deployment.outputs.page_url }}allure/"
+            echo "- **Playwright HTML Report:** ${{ steps.deployment.outputs.page_url }}playwright/"
+          } >> "$GITHUB_STEP_SUMMARY"
