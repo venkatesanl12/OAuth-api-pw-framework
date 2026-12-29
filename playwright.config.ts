@@ -1,4 +1,5 @@
 import { defineConfig } from '@playwright/test';
+import { envConfig } from './config/env';
 
 export default defineConfig({
   testDir: './tests',
@@ -12,13 +13,15 @@ export default defineConfig({
     ['allure-playwright', { resultsDir: 'allure-results' }],
   ],
   use: {
-    baseURL: process.env.BASE_URL ?? 'http://127.0.0.1:4010',
+    baseURL: envConfig.baseURL,
     trace: 'retain-on-failure',
   },
-  webServer: {
-    command: 'npm run mock:server',
-    url: 'http://127.0.0.1:4010/health',
-    reuseExistingServer: !process.env.CI,
-    timeout: 10_000,
-  },
+  webServer: envConfig.isLocal
+    ? {
+        command: 'npm run mock:server',
+        url: `${envConfig.baseURL}/health`,
+        reuseExistingServer: !process.env.CI,
+        timeout: 10_000,
+      }
+    : undefined,
 });

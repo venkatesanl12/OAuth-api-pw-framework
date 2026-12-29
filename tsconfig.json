@@ -10,5 +10,5 @@
     "outDir": "dist",
     "types": ["node", "@playwright/test"]
   },
-  "include": ["api/**/*.ts", "clients/**/*.ts", "fixtures/**/*.ts", "schemas/**/*.ts", "types/**/*.ts", "utils/**/*.ts", "tests/**/*.ts", "playwright.config.ts"]
+  "include": ["api/**/*.ts", "clients/**/*.ts", "config/**/*.ts", "fixtures/**/*.ts", "schemas/**/*.ts", "types/**/*.ts", "utils/**/*.ts", "tests/**/*.ts", "playwright.config.ts"]
 }

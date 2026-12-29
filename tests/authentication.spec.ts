@@ -1,4 +1,5 @@
 import { AuthAPI } from '../api/auth.api';
+import { loadEnvConfig } from '../config/env';
 import { test, expect } from '../fixtures/api.fixture';
 import { tokenResponseSchema } from '../schemas/auth.schema';
 import { errorResponseSchema } from '../schemas/common.schema';
@@ -93,5 +94,28 @@ test.describe('Authentication — positive and negative flows', () => {
     expect(() =>
       assertMatchesSchema(employeeSchema, malformedEmployee, 'Malformed employee'),
     ).toThrow(/Malformed employee failed JSON schema validation/);
+  });
+
+  test('loadEnvConfig uses local mock defaults for localhost and fails fast for non-local URLs', () => {
+    const localConfig = loadEnvConfig({});
+    expect(localConfig.isLocal).toBe(true);
+    expect(localConfig.baseURL).toBe('http://127.0.0.1:4010');
+    expect(localConfig.auth.clientId).toBe('learning-test-client');
+
+    expect(() =>
+      loadEnvConfig({
+        BASE_URL: 'https://api.staging.example.com',
+      }),
+    ).toThrow(/Missing required environment variable\(s\).*TOKEN_URL, CLIENT_ID, CLIENT_SECRET, SCOPE/);
+
+    const remoteConfig = loadEnvConfig({
+      BASE_URL: 'https://api.staging.example.com',
+      TOKEN_URL: 'https://auth.staging.example.com/oauth/token',
+      CLIENT_ID: 'staging-client',
+      CLIENT_SECRET: 'staging-secret',
+      SCOPE: 'employee.read payroll.read',
+    });
+    expect(remoteConfig.isLocal).toBe(false);
+    expect(remoteConfig.auth.clientId).toBe('staging-client');
   });
 });
