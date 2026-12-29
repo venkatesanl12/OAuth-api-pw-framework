@@ -75,6 +75,8 @@ jobs:
       - name: Setup GitHub Pages
         if: ${{ !cancelled() && github.event_name != 'pull_request' }}
         uses: actions/configure-pages@v5
+        with:
+          enablement: true
 
       - name: Prepare GitHub Pages site (Allure & Playwright reports)
         if: ${{ !cancelled() && github.event_name != 'pull_request' }}
