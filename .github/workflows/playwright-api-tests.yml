@@ -78,10 +78,10 @@ jobs:
         with:
           enablement: true
 
-      - name: Prepare GitHub Pages site (Allure & Playwright reports)
+      - name: Prepare GitHub Pages site (Dashboard, Allure & Playwright reports)
         if: ${{ !cancelled() && github.event_name != 'pull_request' }}
         run: |
-          mkdir -p pages-site/allure pages-site/playwright
+          mkdir -p pages-site/allure pages-site/playwright pages-site/dashboard
           touch pages-site/.nojekyll
 
           if [ -d allure-report ]; then
@@ -92,6 +92,13 @@ jobs:
             cp -r playwright-report/. pages-site/playwright/
           fi
 
+          # Fetch previously published trend history (if Pages was deployed before)
+          PAGES_HISTORY_URL="https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/dashboard/history.json"
+          curl -sfL "$PAGES_HISTORY_URL" -o previous-history.json || true
+
+          # Build Test Execution Trends Dashboard (pages-site/dashboard/)
+          npm run dashboard:build
+
           cat <<EOF > pages-site/index.html
           <!doctype html>
           <html lang="en">
@@ -100,12 +107,13 @@ jobs:
               <meta name="viewport" content="width=device-width, initial-scale=1" />
               <title>OAuth API Test Reports</title>
               <style>
-                body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; max-width: 640px; margin: 4rem auto; padding: 0 1.5rem; color: #1f2328; }
+                body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; max-width: 680px; margin: 4rem auto; padding: 0 1.5rem; color: #1f2328; }
                 h1 { margin-bottom: 0.5rem; }
                 p.meta { color: #656d76; font-size: 0.9rem; margin-bottom: 2rem; }
                 .cards { display: grid; gap: 1rem; }
                 a.card { display: block; padding: 1.25rem 1.5rem; border: 1px solid #d0d7de; border-radius: 8px; text-decoration: none; color: inherit; transition: border-color 0.15s, background 0.15s; }
                 a.card:hover { border-color: #0969da; background: #f6f8fa; }
+                a.card.featured { border-color: #0969da; background: #f6f8fa; }
                 .card h2 { margin: 0 0 0.25rem; color: #0969da; font-size: 1.15rem; }
                 .card span { color: #656d76; font-size: 0.9rem; }
               </style>
@@ -114,6 +122,10 @@ jobs:
               <h1>Playwright API Test Reports</h1>
               <p class="meta">Commit: <code>${GITHUB_SHA::7}</code> &middot; Run #${GITHUB_RUN_NUMBER}</p>
               <div class="cards">
+                <a class="card featured" href="./dashboard/">
+                  <h2>Test Execution Trends Dashboard &rarr;</h2>
+                  <span>Pass #, Fail #, Pass %, Fail %, Duration trends, and Recent Runs history</span>
+                </a>
                 <a class="card" href="./allure/">
                   <h2>Allure Report &rarr;</h2>
                   <span>Interactive test results, timelines, categories, and trends</span>
@@ -155,6 +167,7 @@ jobs:
           {
             echo "### Published Test Reports"
             echo "- **Landing Page:** ${{ steps.deployment.outputs.page_url }}"
+            echo "- **Trends Dashboard:** ${{ steps.deployment.outputs.page_url }}dashboard/"
             echo "- **Allure Report:** ${{ steps.deployment.outputs.page_url }}allure/"
             echo "- **Playwright HTML Report:** ${{ steps.deployment.outputs.page_url }}playwright/"
           } >> "$GITHUB_STEP_SUMMARY"

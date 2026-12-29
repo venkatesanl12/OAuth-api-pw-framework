@@ -2,6 +2,7 @@ node_modules/
 playwright-report/
 allure-results/
 allure-report/
+pages-site/
 test-results/
 dist/
 .env
