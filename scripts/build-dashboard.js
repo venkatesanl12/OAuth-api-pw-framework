@@ -19,10 +19,97 @@ function readJsonSafe(filePath, fallback) {
   }
 }
 
+function roundPct(part, total) {
+  if (!total) return 0;
+  return Number(((part / total) * 100).toFixed(1));
+}
+
 function extractMetrics(results) {
+  const empty = {
+    passed: 0,
+    failed: 0,
+    flaky: 0,
+    skipped: 0,
+    total: 0,
+    durationMs: 0,
+    suites: [],
+    slowestTests: [],
+    failedTests: [],
+  };
+
   if (!results || typeof results !== 'object') {
-    return { passed: 0, failed: 0, flaky: 0, skipped: 0, total: 0, durationMs: 0 };
+    return empty;
   }
+
+  // Walk suites to build domain breakdown, slowest tests, and failed test names
+  const suiteMap = new Map();
+  const allTests = [];
+
+  function walkSuite(suite, rootFile) {
+    const file = suite.file || rootFile || suite.title || 'unknown';
+    const domain = path.basename(file);
+
+    if (!suiteMap.has(domain)) {
+      suiteMap.set(domain, {
+        name: domain,
+        total: 0,
+        passed: 0,
+        failed: 0,
+        flaky: 0,
+        skipped: 0,
+        durationMs: 0,
+      });
+    }
+    const bucket = suiteMap.get(domain);
+
+    for (const spec of suite.specs || []) {
+      for (const test of spec.tests || []) {
+        const status = test.status;
+        const testDuration = (test.results || []).reduce(
+          (sum, r) => sum + Number(r.duration || 0),
+          0,
+        );
+
+        bucket.total += 1;
+        bucket.durationMs += testDuration;
+        if (status === 'expected') bucket.passed += 1;
+        else if (status === 'unexpected') bucket.failed += 1;
+        else if (status === 'flaky') bucket.flaky += 1;
+        else if (status === 'skipped') bucket.skipped += 1;
+
+        allTests.push({
+          title: spec.title || 'Untitled test',
+          suite: domain,
+          status,
+          durationMs: Math.round(testDuration),
+        });
+      }
+    }
+
+    for (const child of suite.suites || []) {
+      walkSuite(child, file);
+    }
+  }
+
+  for (const suite of results.suites || []) {
+    walkSuite(suite, suite.file);
+  }
+
+  const suites = Array.from(suiteMap.values())
+    .filter((s) => s.total > 0)
+    .map((s) => ({
+      ...s,
+      durationMs: Math.round(s.durationMs),
+      passRate: roundPct(s.passed + s.flaky, s.total),
+    }));
+
+  const slowestTests = [...allTests]
+    .sort((a, b) => b.durationMs - a.durationMs)
+    .slice(0, 5);
+
+  const failedTests = allTests
+    .filter((t) => t.status === 'unexpected')
+    .map((t) => ({ title: t.title, suite: t.suite }));
 
   if (results.stats && typeof results.stats === 'object') {
     const passed = Number(results.stats.expected || 0);
@@ -31,45 +118,37 @@ function extractMetrics(results) {
     const skipped = Number(results.stats.skipped || 0);
     const total = passed + failed + flaky + skipped;
     const durationMs = Math.max(0, Math.round(Number(results.stats.duration || 0)));
-    return { passed, failed, flaky, skipped, total, durationMs };
+    return {
+      passed,
+      failed,
+      flaky,
+      skipped,
+      total,
+      durationMs,
+      suites,
+      slowestTests,
+      failedTests,
+    };
   }
 
-  // Fallback: walk suites recursively
-  let passed = 0;
-  let failed = 0;
-  let flaky = 0;
-  let skipped = 0;
-  let durationMs = 0;
-
-  function walkSuite(suite) {
-    for (const spec of suite.specs || []) {
-      for (const test of spec.tests || []) {
-        const status = test.status;
-        if (status === 'expected') passed += 1;
-        else if (status === 'unexpected') failed += 1;
-        else if (status === 'flaky') flaky += 1;
-        else if (status === 'skipped') skipped += 1;
-        for (const r of test.results || []) {
-          durationMs += Number(r.duration || 0);
-        }
-      }
-    }
-    for (const child of suite.suites || []) {
-      walkSuite(child);
-    }
-  }
-
-  for (const suite of results.suites || []) {
-    walkSuite(suite);
-  }
-
+  const passed = suites.reduce((s, x) => s + x.passed, 0);
+  const failed = suites.reduce((s, x) => s + x.failed, 0);
+  const flaky = suites.reduce((s, x) => s + x.flaky, 0);
+  const skipped = suites.reduce((s, x) => s + x.skipped, 0);
   const total = passed + failed + flaky + skipped;
-  return { passed, failed, flaky, skipped, total, durationMs: Math.round(durationMs) };
-}
+  const durationMs = suites.reduce((s, x) => s + x.durationMs, 0);
 
-function roundPct(part, total) {
-  if (!total) return 0;
-  return Number(((part / total) * 100).toFixed(1));
+  return {
+    passed,
+    failed,
+    flaky,
+    skipped,
+    total,
+    durationMs: Math.round(durationMs),
+    suites,
+    slowestTests,
+    failedTests,
+  };
 }
 
 function buildCurrentRun(metrics) {
@@ -101,11 +180,17 @@ function buildCurrentRun(metrics) {
     total: metrics.total,
     passed: effectivePassed,
     failed: metrics.failed,
+    flaky: metrics.flaky,
     skipped: metrics.skipped,
     passRate: roundPct(effectivePassed, metrics.total),
     failRate: roundPct(metrics.failed, metrics.total),
+    flakyRate: roundPct(metrics.flaky, metrics.total),
     durationMs: metrics.durationMs,
+    avgTestMs: metrics.total ? Math.round(metrics.durationMs / metrics.total) : 0,
     status: metrics.failed === 0 && metrics.total > 0 ? 'PASSED' : 'FAILED',
+    suites: metrics.suites,
+    slowestTests: metrics.slowestTests,
+    failedTests: metrics.failedTests,
   };
 }
 
@@ -131,7 +216,7 @@ function renderDashboardHtml(history) {
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Test Execution Trends Dashboard — OAuth API Framework</title>
+    <title>Executive Test Automation Dashboard — OAuth API Framework</title>
     <style>
       :root {
         --bg: #f6f8fa;
@@ -141,6 +226,8 @@ function renderDashboardHtml(history) {
         --muted: #656d76;
         --green: #1a7f37;
         --green-bg: #dafbe1;
+        --amber: #9a6700;
+        --amber-bg: #fff8c5;
         --red: #cf222e;
         --red-bg: #ffebe9;
         --blue: #0969da;
@@ -161,7 +248,7 @@ function renderDashboardHtml(history) {
         padding: 1rem 1.5rem;
       }
       .header-inner {
-        max-width: 1120px;
+        max-width: 1180px;
         margin: 0 auto;
         display: flex;
         flex-wrap: wrap;
@@ -171,7 +258,7 @@ function renderDashboardHtml(history) {
       }
       header h1 {
         margin: 0;
-        font-size: 1.25rem;
+        font-size: 1.3rem;
       }
       .subtitle {
         color: var(--muted);
@@ -197,47 +284,110 @@ function renderDashboardHtml(history) {
         color: var(--blue);
       }
       main {
-        max-width: 1120px;
+        max-width: 1180px;
         margin: 1.5rem auto 3rem;
         padding: 0 1.5rem;
         display: grid;
         gap: 1.25rem;
       }
+
+      /* Executive Readiness Banner */
+      .exec-banner {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 1rem;
+        padding: 1rem 1.25rem;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background: var(--card);
+      }
+      .exec-banner.ready { border-left: 5px solid var(--green); }
+      .exec-banner.risk { border-left: 5px solid var(--amber); }
+      .exec-banner.blocked { border-left: 5px solid var(--red); }
+      .exec-signal {
+        display: flex;
+        align-items: center;
+        gap: 0.75rem;
+      }
+      .signal-pill {
+        font-size: 0.78rem;
+        font-weight: 700;
+        letter-spacing: 0.04em;
+        padding: 0.3rem 0.7rem;
+        border-radius: 999px;
+      }
+      .signal-pill.ready { background: var(--green-bg); color: var(--green); }
+      .signal-pill.risk { background: var(--amber-bg); color: var(--amber); }
+      .signal-pill.blocked { background: var(--red-bg); color: var(--red); }
+      .exec-highlights {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 1.25rem;
+        font-size: 0.85rem;
+        color: var(--muted);
+      }
+      .exec-highlights strong { color: var(--text); }
+
+      /* KPI Cards */
       .kpi-grid {
         display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
-        gap: 1rem;
+        grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+        gap: 0.9rem;
       }
       .kpi {
         background: var(--card);
         border: 1px solid var(--border);
         border-radius: 8px;
-        padding: 1rem 1.15rem;
+        padding: 0.95rem 1.1rem;
+      }
+      .kpi-top {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 0.5rem;
       }
       .kpi .label {
-        font-size: 0.78rem;
+        font-size: 0.75rem;
         text-transform: uppercase;
         letter-spacing: 0.04em;
         color: var(--muted);
         font-weight: 600;
       }
+      .delta {
+        font-size: 0.72rem;
+        font-weight: 600;
+        padding: 0.1rem 0.4rem;
+        border-radius: 4px;
+      }
+      .delta.good { background: var(--green-bg); color: var(--green); }
+      .delta.bad { background: var(--red-bg); color: var(--red); }
+      .delta.flat { background: var(--bg); color: var(--muted); }
       .kpi .value {
-        font-size: 1.8rem;
+        font-size: 1.7rem;
         font-weight: 700;
         margin-top: 0.25rem;
       }
       .kpi .sub {
-        font-size: 0.8rem;
+        font-size: 0.78rem;
         color: var(--muted);
         margin-top: 0.15rem;
       }
       .kpi.pass .value { color: var(--green); }
       .kpi.fail .value { color: var(--red); }
+      .kpi.warn .value { color: var(--amber); }
       .kpi.duration .value { color: var(--blue); }
+      .kpi.accent .value { color: var(--purple); }
 
       .charts-grid {
         display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+        grid-template-columns: repeat(auto-fit, minmax(330px, 1fr));
+        gap: 1rem;
+      }
+      .two-col {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
         gap: 1rem;
       }
       .panel {
@@ -283,22 +433,80 @@ function renderDashboardHtml(history) {
         height: auto;
         display: block;
       }
+
+      /* Suite health bars */
+      .suite-list {
+        display: grid;
+        gap: 0.75rem;
+      }
+      .suite-row {
+        display: grid;
+        gap: 0.3rem;
+      }
+      .suite-meta {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        font-size: 0.86rem;
+        gap: 0.5rem;
+      }
+      .suite-bar {
+        height: 8px;
+        border-radius: 999px;
+        background: #eaeef2;
+        overflow: hidden;
+        display: flex;
+      }
+      .suite-bar .seg-pass { background: var(--green); }
+      .suite-bar .seg-fail { background: var(--red); }
+
+      /* Lists for bottlenecks */
+      .mini-list {
+        list-style: none;
+        padding: 0;
+        margin: 0;
+        display: grid;
+        gap: 0.55rem;
+      }
+      .mini-list li {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 0.75rem;
+        font-size: 0.85rem;
+        padding-bottom: 0.5rem;
+        border-bottom: 1px solid #eaeef2;
+      }
+      .mini-list li:last-child {
+        border-bottom: none;
+        padding-bottom: 0;
+      }
+      .test-name {
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .test-suite-tag {
+        display: block;
+        font-size: 0.75rem;
+        color: var(--muted);
+      }
+
       .table-wrap {
         overflow-x: auto;
       }
       table {
         width: 100%;
         border-collapse: collapse;
-        font-size: 0.88rem;
+        font-size: 0.87rem;
       }
       th, td {
         text-align: left;
-        padding: 0.65rem 0.75rem;
+        padding: 0.6rem 0.75rem;
         border-bottom: 1px solid var(--border);
         white-space: nowrap;
       }
       th {
-        font-size: 0.75rem;
+        font-size: 0.74rem;
         text-transform: uppercase;
         letter-spacing: 0.04em;
         color: var(--muted);
@@ -315,13 +523,13 @@ function renderDashboardHtml(history) {
         background: var(--bg);
         padding: 0.15rem 0.35rem;
         border-radius: 4px;
-        font-size: 0.82rem;
+        font-size: 0.81rem;
       }
       .badge {
         display: inline-block;
         padding: 0.15rem 0.55rem;
         border-radius: 999px;
-        font-size: 0.75rem;
+        font-size: 0.74rem;
         font-weight: 600;
       }
       .badge.pass { background: var(--green-bg); color: var(--green); }
@@ -332,7 +540,8 @@ function renderDashboardHtml(history) {
       .empty {
         text-align: center;
         color: var(--muted);
-        padding: 2rem;
+        padding: 1.5rem;
+        font-size: 0.88rem;
       }
     </style>
   </head>
@@ -340,7 +549,7 @@ function renderDashboardHtml(history) {
     <header>
       <div class="header-inner">
         <div>
-          <h1>Test Execution Trends Dashboard</h1>
+          <h1>Executive Test Automation Dashboard</h1>
           <div class="subtitle" id="meta-line">OAuth Playwright API Automation Framework</div>
         </div>
         <nav>
@@ -352,6 +561,7 @@ function renderDashboardHtml(history) {
     </header>
 
     <main>
+      <section id="exec-banner"></section>
       <section class="kpi-grid" id="kpis"></section>
 
       <section class="charts-grid">
@@ -390,6 +600,32 @@ function renderDashboardHtml(history) {
 
       <section class="panel">
         <div class="panel-header">
+          <h2>Domain / Suite Health Breakdown (Latest Run)</h2>
+          <span class="subtitle">Coverage &amp; pass rate by API domain</span>
+        </div>
+        <div id="suite-breakdown"></div>
+      </section>
+
+      <section class="two-col">
+        <div class="panel">
+          <div class="panel-header">
+            <h2>Slowest Tests (Latest Run)</h2>
+            <span class="subtitle">Top 5 latency hotspots</span>
+          </div>
+          <div id="slowest-tests"></div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-header">
+            <h2>Failure Hotspots (Recent Runs)</h2>
+            <span class="subtitle">Most frequent failing tests</span>
+          </div>
+          <div id="failure-hotspots"></div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-header">
           <h2>Recent Runs</h2>
           <span class="subtitle" id="runs-count"></span>
         </div>
@@ -423,23 +659,106 @@ function renderDashboardHtml(history) {
         }
       }
 
+      function escapeHtml(str) {
+        return String(str || '')
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;');
+      }
+
       function runLabel(r, idx) {
         return r.runNumber ? '#' + r.runNumber : '#' + (idx + 1);
       }
 
-      function renderKpis(runs) {
-        const el = document.getElementById('kpis');
+      function computePercentile(values, p) {
+        if (!values.length) return 0;
+        const sorted = [...values].sort((a, b) => a - b);
+        const idx = Math.min(sorted.length - 1, Math.ceil((p / 100) * sorted.length) - 1);
+        return sorted[idx];
+      }
+
+      function computeGreenStreak(runs) {
+        let streak = 0;
+        for (let i = runs.length - 1; i >= 0; i--) {
+          if (runs[i].status === 'PASSED') streak += 1;
+          else break;
+        }
+        return streak;
+      }
+
+      function deltaBadge(diff, suffix, higherIsBetter) {
+        if (diff === null || diff === undefined || Number.isNaN(diff)) return '';
+        if (Math.abs(diff) < 0.05) return '<span class="delta flat">0' + suffix + '</span>';
+        const sign = diff > 0 ? '+' : '';
+        const good = higherIsBetter ? diff > 0 : diff < 0;
+        return (
+          '<span class="delta ' +
+          (good ? 'good' : 'bad') +
+          '">' +
+          sign +
+          (Number.isInteger(diff) ? diff : diff.toFixed(1)) +
+          suffix +
+          '</span>'
+        );
+      }
+
+      function renderExecutiveSummary(runs) {
+        const bannerEl = document.getElementById('exec-banner');
+        const kpisEl = document.getElementById('kpis');
+
         if (!runs.length) {
-          el.innerHTML = '<div class="panel empty">No test execution history recorded yet.</div>';
+          bannerEl.innerHTML = '';
+          kpisEl.innerHTML = '<div class="panel empty">No test execution history recorded yet.</div>';
           return;
         }
+
         const latest = runs[runs.length - 1];
-        const avgDuration = Math.round(
-          runs.reduce((sum, r) => sum + (r.durationMs || 0), 0) / runs.length,
-        );
+        const prev = runs.length > 1 ? runs[runs.length - 2] : null;
+
+        const greenRuns = runs.filter((r) => r.status === 'PASSED').length;
+        const buildStability = Number(((greenRuns / runs.length) * 100).toFixed(1));
+        const greenStreak = computeGreenStreak(runs);
+
+        const totalExecutions = runs.reduce((sum, r) => sum + (r.total || 0), 0);
+        const totalFlaky = runs.reduce((sum, r) => sum + (r.flaky || 0), 0);
+        const overallFlakyRate = totalExecutions
+          ? Number(((totalFlaky / totalExecutions) * 100).toFixed(2))
+          : 0;
+
+        const durations = runs.map((r) => r.durationMs || 0);
+        const avgDuration = Math.round(durations.reduce((a, b) => a + b, 0) / durations.length);
+        const p95Duration = computePercentile(durations, 95);
         const avgPassRate = (
           runs.reduce((sum, r) => sum + (r.passRate || 0), 0) / runs.length
         ).toFixed(1);
+
+        const avgTestMs =
+          latest.avgTestMs || (latest.total ? Math.round(latest.durationMs / latest.total) : 0);
+
+        // Conservative manual regression estimate: ~2 min per API test case
+        const manualMinsPerRun = latest.total * 2;
+        const totalSavedHours = ((totalExecutions * 2) / 60).toFixed(1);
+
+        // Release Readiness Signal
+        let readinessClass = 'ready';
+        let readinessLabel = 'RELEASE READY';
+        let readinessSummary = 'All ' + latest.total + ' automated API checks passed with 0 failures.';
+        if (latest.failed > 0) {
+          readinessClass = 'blocked';
+          readinessLabel = 'RELEASE BLOCKED';
+          readinessSummary =
+            latest.failed + ' failing test' + (latest.failed === 1 ? '' : 's') + ' detected in latest run.';
+        } else if ((latest.flaky || 0) > 0 || (latest.skipped || 0) > 0) {
+          readinessClass = 'risk';
+          readinessLabel = 'AT RISK';
+          readinessSummary =
+            'Run passed with ' +
+            (latest.flaky || 0) +
+            ' flaky and ' +
+            (latest.skipped || 0) +
+            ' skipped test(s).';
+        }
 
         document.getElementById('meta-line').textContent =
           'Latest Run ' +
@@ -449,31 +768,73 @@ function renderDashboardHtml(history) {
           ' • ' +
           formatDate(latest.timestamp);
 
-        el.innerHTML =
+        bannerEl.innerHTML =
+          '<div class="exec-banner ' + readinessClass + '">' +
+          '<div class="exec-signal">' +
+          '<span class="signal-pill ' + readinessClass + '">' + readinessLabel + '</span>' +
+          '<span>' + readinessSummary + '</span>' +
+          '</div>' +
+          '<div class="exec-highlights">' +
+          '<span>Total Runs Tracked: <strong>' + runs.length + '</strong></span>' +
+          '<span>Cumulative Executions: <strong>' + totalExecutions.toLocaleString() + '</strong></span>' +
+          '<span>Est. Manual Effort Saved: <strong>' + totalSavedHours + ' hrs</strong> (~' + manualMinsPerRun + 'm/run)</span>' +
+          '</div>' +
+          '</div>';
+
+        const passDelta = prev ? latest.passed - prev.passed : null;
+        const failDelta = prev ? latest.failed - prev.failed : null;
+        const passRateDelta = prev ? latest.passRate - prev.passRate : null;
+        const durationDeltaSec = prev
+          ? Number(((latest.durationMs - prev.durationMs) / 1000).toFixed(2))
+          : null;
+
+        kpisEl.innerHTML =
           '<div class="kpi pass">' +
-          '<div class="label">Passed #</div>' +
+          '<div class="kpi-top"><span class="label">Passed #</span>' + deltaBadge(passDelta, '', true) + '</div>' +
           '<div class="value">' + latest.passed + '</div>' +
           '<div class="sub">of ' + latest.total + ' total tests</div>' +
           '</div>' +
+
           '<div class="kpi ' + (latest.failed > 0 ? 'fail' : '') + '">' +
-          '<div class="label">Failed #</div>' +
+          '<div class="kpi-top"><span class="label">Failed #</span>' + deltaBadge(failDelta, '', false) + '</div>' +
           '<div class="value">' + latest.failed + '</div>' +
-          '<div class="sub">' + (latest.skipped ? latest.skipped + ' skipped' : '0 skipped') + '</div>' +
+          '<div class="sub">' + (latest.skipped || 0) + ' skipped • ' + (latest.flaky || 0) + ' flaky</div>' +
           '</div>' +
+
           '<div class="kpi pass">' +
-          '<div class="label">Pass %</div>' +
+          '<div class="kpi-top"><span class="label">Pass %</span>' + deltaBadge(passRateDelta, '%', true) + '</div>' +
           '<div class="value">' + latest.passRate.toFixed(1) + '%</div>' +
-          '<div class="sub">Avg (' + runs.length + ' runs): ' + avgPassRate + '%</div>' +
+          '<div class="sub">Rolling avg: ' + avgPassRate + '%</div>' +
           '</div>' +
+
           '<div class="kpi ' + (latest.failRate > 0 ? 'fail' : '') + '">' +
-          '<div class="label">Fail %</div>' +
+          '<div class="kpi-top"><span class="label">Fail %</span></div>' +
           '<div class="value">' + latest.failRate.toFixed(1) + '%</div>' +
-          '<div class="sub">Status: ' + latest.status + '</div>' +
+          '<div class="sub">Latest status: ' + latest.status + '</div>' +
           '</div>' +
+
           '<div class="kpi duration">' +
-          '<div class="label">Duration</div>' +
+          '<div class="kpi-top"><span class="label">Duration</span>' + deltaBadge(durationDeltaSec, 's', false) + '</div>' +
           '<div class="value">' + formatDuration(latest.durationMs) + '</div>' +
-          '<div class="sub">Avg: ' + formatDuration(avgDuration) + '</div>' +
+          '<div class="sub">Avg ' + formatDuration(avgDuration) + ' • P95 ' + formatDuration(p95Duration) + '</div>' +
+          '</div>' +
+
+          '<div class="kpi ' + (buildStability >= 95 ? 'pass' : buildStability >= 80 ? 'warn' : 'fail') + '">' +
+          '<div class="kpi-top"><span class="label">Build Stability</span></div>' +
+          '<div class="value">' + buildStability.toFixed(1) + '%</div>' +
+          '<div class="sub">' + greenRuns + ' of ' + runs.length + ' green builds</div>' +
+          '</div>' +
+
+          '<div class="kpi ' + (overallFlakyRate > 2 ? 'warn' : 'pass') + '">' +
+          '<div class="kpi-top"><span class="label">Flakiness Rate</span></div>' +
+          '<div class="value">' + overallFlakyRate.toFixed(2) + '%</div>' +
+          '<div class="sub">' + totalFlaky + ' flaky across ' + totalExecutions + ' runs</div>' +
+          '</div>' +
+
+          '<div class="kpi accent">' +
+          '<div class="kpi-top"><span class="label">Green Streak</span></div>' +
+          '<div class="value">' + greenStreak + '</div>' +
+          '<div class="sub">Avg ' + avgTestMs + 'ms / test case</div>' +
           '</div>';
       }
 
@@ -650,6 +1011,103 @@ function renderDashboardHtml(history) {
           '</svg>';
       }
 
+      function renderSuiteBreakdown(runs) {
+        const container = document.getElementById('suite-breakdown');
+        const latest = runs[runs.length - 1];
+        const suites = latest && Array.isArray(latest.suites) ? latest.suites : [];
+
+        if (!suites.length) {
+          container.innerHTML = '<div class="empty">Domain breakdown will appear after the next workflow run.</div>';
+          return;
+        }
+
+        const rows = suites
+          .map((s) => {
+            const passPct = s.total ? (((s.passed + (s.flaky || 0)) / s.total) * 100) : 0;
+            const failPct = s.total ? ((s.failed / s.total) * 100) : 0;
+            return (
+              '<div class="suite-row">' +
+              '<div class="suite-meta">' +
+              '<span><code>' + escapeHtml(s.name) + '</code></span>' +
+              '<span>' +
+              '<strong class="num-pass">' + (s.passed + (s.flaky || 0)) + ' passed</strong>' +
+              (s.failed > 0 ? ' &middot; <strong class="num-fail">' + s.failed + ' failed</strong>' : '') +
+              ' &middot; ' + s.passRate.toFixed(1) + '% &middot; ' + formatDuration(s.durationMs) +
+              '</span>' +
+              '</div>' +
+              '<div class="suite-bar">' +
+              '<div class="seg-pass" style="width:' + passPct + '%"></div>' +
+              '<div class="seg-fail" style="width:' + failPct + '%"></div>' +
+              '</div>' +
+              '</div>'
+            );
+          })
+          .join('');
+
+        container.innerHTML = '<div class="suite-list">' + rows + '</div>';
+      }
+
+      function renderBottlenecks(runs) {
+        const slowEl = document.getElementById('slowest-tests');
+        const failEl = document.getElementById('failure-hotspots');
+        const latest = runs[runs.length - 1];
+        const slowest = latest && Array.isArray(latest.slowestTests) ? latest.slowestTests : [];
+
+        if (!slowest.length) {
+          slowEl.innerHTML = '<div class="empty">No per-test timing data yet.</div>';
+        } else {
+          slowEl.innerHTML =
+            '<ul class="mini-list">' +
+            slowest
+              .map(
+                (t) =>
+                  '<li>' +
+                  '<div class="test-name">' +
+                  escapeHtml(t.title) +
+                  '<span class="test-suite-tag">' + escapeHtml(t.suite) + '</span>' +
+                  '</div>' +
+                  '<code>' + formatDuration(t.durationMs) + '</code>' +
+                  '</li>',
+              )
+              .join('') +
+            '</ul>';
+        }
+
+        const failCounts = new Map();
+        for (const r of runs) {
+          for (const ft of r.failedTests || []) {
+            const key = ft.suite + ' :: ' + ft.title;
+            const entry = failCounts.get(key) || { title: ft.title, suite: ft.suite, count: 0 };
+            entry.count += 1;
+            failCounts.set(key, entry);
+          }
+        }
+        const topFails = Array.from(failCounts.values())
+          .sort((a, b) => b.count - a.count)
+          .slice(0, 5);
+
+        if (!topFails.length) {
+          failEl.innerHTML =
+            '<div class="empty">No test failures recorded across recent runs.</div>';
+        } else {
+          failEl.innerHTML =
+            '<ul class="mini-list">' +
+            topFails
+              .map(
+                (f) =>
+                  '<li>' +
+                  '<div class="test-name">' +
+                  escapeHtml(f.title) +
+                  '<span class="test-suite-tag">' + escapeHtml(f.suite) + '</span>' +
+                  '</div>' +
+                  '<span class="badge fail">' + f.count + ' fail' + (f.count === 1 ? '' : 's') + '</span>' +
+                  '</li>',
+              )
+              .join('') +
+            '</ul>';
+        }
+      }
+
       function renderTable(runs) {
         const container = document.getElementById('runs-table');
         document.getElementById('runs-count').textContent =
@@ -676,7 +1134,7 @@ function renderDashboardHtml(history) {
               '<td>' + runCell + '</td>' +
               '<td>' + formatDate(r.timestamp) + '</td>' +
               '<td>' + commitCell + '</td>' +
-              '<td><code>' + r.branch + '</code></td>' +
+              '<td><code>' + escapeHtml(r.branch) + '</code></td>' +
               '<td class="num-pass">' + r.passed + '</td>' +
               '<td class="' + (r.failed > 0 ? 'num-fail' : 'num-zero') + '">' + r.failed + '</td>' +
               '<td class="num-pass">' + r.passRate.toFixed(1) + '%</td>' +
@@ -700,10 +1158,12 @@ function renderDashboardHtml(history) {
       }
 
       function renderAll(runs) {
-        renderKpis(runs);
+        renderExecutiveSummary(runs);
         renderRateChart(runs);
         renderCountChart(runs);
         renderDurationChart(runs);
+        renderSuiteBreakdown(runs);
+        renderBottlenecks(runs);
         renderTable(runs);
       }
 
