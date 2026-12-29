@@ -1,0 +1,23 @@
+{
+  "name": "oauth-api-pw-framework",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Self-contained Playwright API automation learning framework for fictional Employee and Payroll APIs",
+  "scripts": {
+    "test": "playwright test",
+    "test:headed": "playwright test --headed",
+    "mock:server": "node mock-server/server.js",
+    "typecheck": "tsc --noEmit",
+    "install:browsers": "playwright install"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.55.0",
+    "@types/node": "^22.0.0",
+    "ajv": "^8.21.0",
+    "ajv-formats": "^3.0.1",
+    "typescript": "^5.9.0"
+  },
+  "dependencies": {
+    "express": "^5.1.0"
+  }
+}
