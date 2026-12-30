@@ -33,12 +33,16 @@ The mock API server also exposes the sample business endpoints.
 
 ```text
 OAuth-api-pw-framework/
+├── .github/workflows/
+│   └── playwright-api-tests.yml    # CI: lint, typecheck, tests, Allure, Executive Dashboard & Pages
 ├── api/
 │   ├── auth.api.ts                 # Calls the token endpoint
 │   ├── employee.api.ts             # Employee-specific CRUD endpoint methods
 │   └── payroll.api.ts              # Payroll-specific CRUD & filter endpoint methods
 ├── clients/
 │   └── authenticated-api.client.ts # Adds bearer token and makes API calls (GET/POST/PUT/PATCH/DELETE)
+├── config/
+│   └── env.ts                      # Auto-loads .env via dotenv and fails fast for non-local URLs
 ├── design-doc/
 │   └── Automation TSD.docx         # High-Level & Low-Level Technical System Design
 ├── fixtures/
@@ -50,19 +54,26 @@ OAuth-api-pw-framework/
 │   ├── common.schema.ts            # Ajv JSON Schema for standard error responses
 │   ├── employee.schema.ts          # Ajv JSON Schemas for Employee single & list responses
 │   └── payroll.schema.ts           # Ajv JSON Schemas for Payroll single & list responses
+├── scripts/
+│   └── build-dashboard.js          # Builds GitHub Pages Executive Test Automation Trends Dashboard
 ├── tests/
-│   ├── authentication.spec.ts      # Token caching, invalidation, auth & schema error tests
-│   ├── employee.spec.ts            # Employee CRUD + negative API tests
-│   └── payroll.spec.ts             # Payroll CRUD, filtering + negative API tests
+│   ├── authentication.spec.ts      # Token caching, invalidation, auth, env & schema tests (8)
+│   ├── e2e-workflow.spec.ts        # Cross-domain parallel Employee + Payroll E2E workflows (3)
+│   ├── employee.spec.ts            # Employee CRUD + negative API tests (13)
+│   └── payroll.spec.ts             # Payroll CRUD, filtering + negative API tests (18)
 ├── types/
 │   ├── auth.types.ts               # Authentication TypeScript types
 │   ├── employee.types.ts           # Employee request/response types
 │   └── payroll.types.ts            # Payroll request/response types
 ├── utils/
 │   ├── schema-validator.ts         # Cached Ajv JSON Schema validator helper
+│   ├── test-data.factory.ts        # Collision-free Employee & Payroll test data builders
 │   └── token-manager.ts            # Token cache, expiry buffer, and in-flight dedup
 ├── .env.example
 ├── .gitignore
+├── .prettierignore
+├── .prettierrc.json
+├── eslint.config.mjs
 ├── package.json
 ├── playwright.config.ts
 └── tsconfig.json
@@ -178,10 +189,24 @@ Run only Payroll tests:
 npx playwright test tests/payroll.spec.ts
 ```
 
-Run the TypeScript type check:
+Run the TypeScript type check, linter, and formatter:
 
 ```bash
+npm run lint
 npm run typecheck
+npm run format:check
+```
+
+Run tests and automatically generate + open the Allure report:
+
+```bash
+npm run test:allure
+```
+
+Build the Executive Trends Dashboard locally (after running `npm test`):
+
+```bash
+npm run dashboard:build
 ```
 
 Playwright starts the local mock server automatically through the `webServer` setting in `playwright.config.ts`.
@@ -209,11 +234,10 @@ Then visit `http://127.0.0.1:4010/health` to see its health response. If you sta
 ## 7. Suggested next exercises
 
 1. Harden `401` retry logic to guard `TokenManager.invalidateToken(staleToken)` against concurrency races and restrict auto-retries to idempotent methods (`GET`, `PUT`, `DELETE`).
-2. Add `dotenv` support and a centralized `config/env.ts` module that fails fast when credentials are missing for non-local environments.
-3. Add a cross-domain E2E workflow spec (create Employee → create Payroll for that Employee → filter by `employeeId` → delete both) using a test-data factory.
-4. Support HTTP Basic client authentication (`Authorization: Basic ...`) in `api/auth.api.ts` alongside form-encoded client credentials.
-5. Add role/scope checks after defining an authorization contract.
-6. Add a CI workflow (e.g., GitHub Actions) that runs `npm run typecheck`, `npm test`, and uploads `playwright-report/` on failure.
+2. Support HTTP Basic client authentication (`Authorization: Basic ...`) in `api/auth.api.ts` alongside form-encoded client credentials.
+3. Extend `AuthenticatedAPIClient` with optional `{ params, headers, timeout }` request options.
+4. Add role/scope checks after defining an authorization contract.
+5. Add a nightly `schedule` cron trigger in `.github/workflows/playwright-api-tests.yml` for daily trend tracking.
 
 ## 8. Where to adapt this to a real application
 

@@ -3,6 +3,7 @@ playwright-report/
 allure-results/
 allure-report/
 pages-site/
+previous-history.json
 test-results/
 dist/
 .env
